@@ -1,0 +1,132 @@
+#{include file="../Header.html"}
+<style>
+    .marketplace-shell {
+        --market-border: var(--md-outline-variant, var(--admin-mobile-line, #dce2eb));
+        --market-muted: var(--md-on-surface-med, var(--admin-mobile-muted, #55637a));
+        display: grid;
+        gap: 1rem;
+        max-width: 1160px;
+        margin-inline: auto;
+        padding-block-end: 2rem;
+    }
+    .marketplace-pane { padding: clamp(1rem, 3vw, 1.75rem); min-width: 0; }
+    .marketplace-pane h2 { margin: 0; font-size: 1.35rem; }
+    .marketplace-pane p { margin: .5rem 0 0; color: var(--market-muted); }
+    .marketplace-head, .marketplace-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: .75rem;
+        align-items: center;
+    }
+    .marketplace-head { justify-content: space-between; align-items: flex-start; }
+    .marketplace-actions { margin-block-start: 1rem; }
+    .marketplace-import, .marketplace-filter {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+        align-items: end;
+        gap: .75rem;
+    }
+    .marketplace-import { margin-block-start: 1.25rem; }
+    .marketplace-import label, .marketplace-filter label { display: grid; gap: .35rem; min-width: 0; }
+    .marketplace-import .form-control { min-width: 0; }
+    .marketplace-filter { margin-block: 1rem; }
+    .marketplace-state { border-inline-start: 3px solid var(--market-border); padding-inline-start: .75rem; }
+    .marketplace-state[data-error="true"] { color: var(--bs-danger, #b32935); }
+    .marketplace-results { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 285px), 1fr)); margin-top: 1rem; }
+    .marketplace-entry { border: 1px solid var(--market-border); border-radius: .9rem; padding: 1rem; min-width: 0; overflow-wrap: anywhere; }
+    .marketplace-entry h3 { margin: 0; font-size: 1.02rem; }
+    .marketplace-entry .marketplace-meta { font-size: .875rem; }
+    .marketplace-pagination { justify-content: space-between; margin-block-start: 1rem; }
+    .marketplace-shell [hidden] { display: none !important; }
+</style>
+
+<div class="content d-flex flex-column flex-column-fluid" id="kt_content">
+    #{include file="../Toolbar.html"}
+    <div class="post d-flex flex-column-fluid" id="kt_post">
+        <div class="container-fluid" id="kt_content_container">
+            <div class="marketplace-shell" data-marketplace>
+                <section class="card marketplace-pane" aria-labelledby="marketplace-local-title">
+                    <h2 id="marketplace-local-title">#{t('本地插件')}</h2>
+                    <p>#{t('管理本机扩展，或从可信来源取得 ZIP 安装包后离线导入。')}</p>
+                    <nav class="marketplace-actions" aria-label="#{t('本地扩展管理')}">
+                        <a class="btn btn-sm btn-light-primary" href="/admin/plugin/index">#{t('管理通用插件')}</a>
+                        <a class="btn btn-sm btn-light-primary" href="/admin/pay/plugin">#{t('管理支付插件')}</a>
+                        <a class="btn btn-sm btn-light-primary" href="/admin/config/index">#{t('管理网站模板')}</a>
+                    </nav>
+                    #{if $marketplaceOwner}
+                    <form class="marketplace-import" data-market-import action="/admin/api/app/localInstall" method="post" enctype="multipart/form-data">
+                        <label>
+                            <span>#{t('扩展类型')}</span>
+                            <select class="form-select" name="type" required>
+                                <option value="0">#{t('通用插件')}</option>
+                                <option value="1">#{t('支付插件')}</option>
+                                <option value="2">#{t('网站模板')}</option>
+                            </select>
+                        </label>
+                        <label>
+                            <span>#{t('插件标识')}</span>
+                            <input class="form-control" name="plugin_key" pattern="[A-Za-z][A-Za-z0-9_]{0,99}" maxlength="100" required>
+                        </label>
+                        <label>
+                            <span>#{t('ZIP 安装包')}</span>
+                            <input class="form-control" type="file" name="file" accept=".zip,application/zip" required>
+                        </label>
+                        <button class="btn btn-primary" type="submit">#{t('导入并安装')}</button>
+                    </form>
+                    <p class="marketplace-state" data-market-import-status role="status" hidden></p>
+                    #{/if}
+                </section>
+
+                <section class="card marketplace-pane" aria-labelledby="marketplace-github-title">
+                    <div class="marketplace-head">
+                        <h2 id="marketplace-github-title">#{t('GitHub 公开目录')}</h2>
+                        #{if $githubConfigured && $marketplaceOwner}
+                        <button class="btn btn-sm btn-primary" type="button" data-market-load>#{t('加载 GitHub 目录')}</button>
+                        #{/if}
+                    </div>
+                    <p class="marketplace-state" data-market-status role="status">
+                        #{if !$githubConfigured}
+                        #{t('离线模式。可在 config/app.php 中配置 GitHub 插件仓库以启用公开目录。')}
+                        #{elseif !$marketplaceOwner}
+                        #{t('公开目录由站长加载和管理。')}
+                        #{else}
+                        #{t('默认离线。点击加载后，系统将从已配置的公开仓库读取目录。')}
+                        #{/if}
+                    </p>
+                    #{if $githubConfigured && $marketplaceOwner}
+                    <form class="marketplace-filter" data-market-filter hidden>
+                        <label>
+                            <span>#{t('搜索插件')}</span>
+                            <input class="form-control" name="keywords" type="search" maxlength="200">
+                        </label>
+                        <label>
+                            <span>#{t('扩展类型')}</span>
+                            <select class="form-select" name="group">
+                                <option value="-1">#{t('全部类型')}</option>
+                                <option value="0">#{t('通用插件')}</option>
+                                <option value="1">#{t('支付插件')}</option>
+                                <option value="2">#{t('网站模板')}</option>
+                            </select>
+                        </label>
+                        <label data-market-author hidden>
+                            <span>#{t('作者')}</span>
+                            <select class="form-select" name="author_id">
+                                <option value="0">#{t('全部作者')}</option>
+                            </select>
+                        </label>
+                        <button class="btn btn-light-primary" type="submit">#{t('筛选')}</button>
+                    </form>
+                    <div class="marketplace-results" data-market-results aria-busy="false"></div>
+                    <nav class="marketplace-actions marketplace-pagination" data-market-pages aria-label="#{t('目录分页')}" hidden>
+                        <button class="btn btn-sm btn-light-primary" type="button" data-market-previous>#{t('上一页')}</button>
+                        <span data-market-page aria-live="polite"></span>
+                        <button class="btn btn-sm btn-light-primary" type="button" data-market-next>#{t('下一页')}</button>
+                    </nav>
+                    #{/if}
+                </section>
+            </div>
+        </div>
+    </div>
+</div>
+#{ready("/assets/admin/controller/store/home.js?marketplace=1")}
+#{include file="../Footer.html"}

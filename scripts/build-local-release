@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""Offline main-program archive builder and staging implementation."""
+import argparse
+import hashlib
+import hmac
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import sys
+import tempfile
+import zipfile
+
+
+CHECKOUT = Path(__file__).resolve().parents[1]
+REQUIRED = {
+    '.htaccess', 'LICENSE', 'composer.json', 'composer.lock', 'favicon.ico',
+    'index.php', 'config/app.php', 'config/dependencies.php', 'kernel/Kernel.php',
+    'vendor/autoload.php',
+}
+EXACT = REQUIRED | {
+    'app/Pay/Base.php', 'app/Pay/Pay.php', 'app/Pay/Signature.php',
+    *(f'config/waf/{name}.json' for name in ('args', 'cookie', 'post', 'ua', 'url')),
+}
+TREES = {'app', 'assets', 'kernel', 'vendor', 'config'}
+EXCLUDED = (
+    'app/Plugin', 'app/Pay', 'app/View/User/Theme', 'assets/cache', 'assets/upload',
+    'assets/uploads', 'kernel/Install/Lock', 'kernel/Install/OS', 'kernel/Install/Update',
+)
+MAX_ARCHIVE = 512 * 1024 * 1024
+MAX_FILES = 20000
+CHUNK = 1024 * 1024
+
+
+def inside(name, root):
+    return name == root or name.startswith(root + '/')
+
+
+def allowed(name):
+    if name in EXACT:
+        return True
+    parts = name.split('/')
+    if parts[0] not in TREES or parts[0] == 'config':
+        return False
+    if any(part.startswith('.') for part in parts):
+        return False
+    if any(inside(name, item) for item in EXCLUDED):
+        if not inside(name, 'app/View/User/Theme/Cartoon'):
+            return False
+    return not name.lower().endswith(('_src.php', '.log', '.tmp', '.bak', '.sqlite',
+                                      '.sqlite3', '.db', '.pem', '.key', '.env'))
+
+
+def can_descend(name):
+    return (allowed(name) or any(path.startswith(name + '/') for path in EXACT)
+            or name == 'app/View/User/Theme')
+
+
+def safe_name(name):
+    return (all(part and part not in ('.', '..') for part in name.split('/'))
+            and not any(ord(char) < 32 or ord(char) == 127 or char in '\\:' for char in name))
+
+
+def source_files(root):
+    def walk(path, name):
+        include = allowed(name)
+        mode = path.lstat().st_mode
+        if stat.S_ISDIR(mode):
+            if name in EXACT:
+                raise ValueError(f'expected a source file: {name}')
+            for child in sorted(path.iterdir()):
+                sub = f'{name}/{child.name}'
+                if can_descend(sub):
+                    yield from walk(child, sub)
+        elif stat.S_ISREG(mode) and include and name not in TREES:
+            if not safe_name(name):
+                raise ValueError(f'unsafe source path: {name!r}')
+            yield name, path
+        else:
+            raise ValueError(f'expected a regular source file or directory: {name}')
+
+    for child in sorted(root.iterdir()):
+        if child.name in TREES or child.name in EXACT:
+            yield from walk(child, child.name)
+
+
+def check_files(names):
+    missing = REQUIRED.difference(names)
+    if missing:
+        raise ValueError('missing required release files: ' + ', '.join(sorted(missing)))
+    for root in ('app', 'assets'):
+        if not any(name.startswith(root + '/') for name in names):
+            raise ValueError(f'missing release files under {root}/')
+
+
+def new_path(path, *protected):
+    path = Path(os.path.abspath(path))
+    if path.exists() or path.is_symlink():
+        raise ValueError(f'path already exists: {path}')
+    target = path.parent.resolve(strict=True) / path.name
+    for root in protected:
+        if target.is_relative_to(root) or root.is_relative_to(target):
+            raise ValueError(f'path must be separate from {root}: {target}')
+    return target
+
+
+def digest_copy(src, dst=None):
+    sha = hashlib.sha256()
+    size = 0
+    while block := src.read(CHUNK):
+        size += len(block)
+        if size > MAX_ARCHIVE:
+            raise ValueError('archive exceeds 512 MiB')
+        sha.update(block)
+        if dst is not None:
+            dst.write(block)
+    return sha.hexdigest()
+
+
+def open_regular(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f'not a regular file: {path}')
+        return os.fdopen(fd, 'rb')
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def build(args):
+    root = args.source.resolve(strict=True)
+    out = new_path(args.output, root, CHECKOUT)
+    files = dict(source_files(root))
+    check_files(files)
+    if len(files) > MAX_FILES:
+        raise ValueError('too many source files')
+    # Prepare the complete archive before publishing the new local filename.
+    with tempfile.NamedTemporaryFile(dir=out.parent) as temp:
+        with zipfile.ZipFile(temp, 'w', allowZip64=False) as archive:
+            for name, path in sorted(files.items()):
+                entry = zipfile.ZipInfo(name)  # fixed date; stored, not compressed
+                entry.create_system = 3
+                entry.external_attr = (stat.S_IFREG | 0o644) << 16
+                with open_regular(path) as src:
+                    entry.file_size = os.fstat(src.fileno()).st_size
+                    if temp.tell() + entry.file_size > MAX_ARCHIVE:
+                        raise ValueError('archive exceeds 512 MiB')
+                    with archive.open(entry, 'w') as dst:
+                        shutil.copyfileobj(src, dst, CHUNK)
+        temp.flush()
+        temp.seek(0)
+        digest = digest_copy(temp)
+        os.link(temp.name, out)  # atomic; refuses an existing file or symlink
+    print(digest)
+
+
+def validate(archive):
+    names = set()
+    entries = archive.infolist()
+    if len(entries) > MAX_FILES:
+        raise ValueError('too many archive entries')
+    for entry in entries:
+        name = entry.filename
+        if (name != entry.orig_filename or not safe_name(name) or not allowed(name)
+                or name in TREES or name in names or entry.is_dir()
+                or entry.create_system != 3
+                or entry.external_attr >> 16 != stat.S_IFREG | 0o644
+                or entry.compress_type != zipfile.ZIP_STORED
+                or entry.compress_size != entry.file_size or entry.flag_bits & 1):
+            raise ValueError(f'invalid release archive entry: {name!r}')
+        names.add(name)
+    check_files(names)
+    if sum(entry.file_size for entry in entries) > MAX_ARCHIVE:
+        raise ValueError('archive payload exceeds 512 MiB')
+    # Reject file/directory conflicts and aliases on case-insensitive hosts.
+    paths = {}
+    for name in sorted(names):
+        for path in (Path(name), *Path(name).parents):
+            key = str(path).casefold()
+            if paths.setdefault(key, path) != path or (path != Path(name) and str(path) in names):
+                raise ValueError(f'conflicting release archive path: {name!r}')
+    return entries
+
+
+def stage(args):
+    if not re.fullmatch(r'[0-9a-fA-F]{64}', args.sha256):
+        raise ValueError('--sha256 must be a trusted 64-digit hex digest')
+    live = args.live_webroot.resolve(strict=True)
+    if not live.is_dir():
+        raise ValueError('--live-webroot must be an existing directory')
+    dest = new_path(args.destination, live, CHECKOUT)
+    # Parse only the private copy whose bytes were hashed, never the original path.
+    with tempfile.TemporaryFile(dir=dest.parent) as snapshot:
+        with open_regular(args.archive) as src:
+            actual = digest_copy(src, snapshot)
+        if not hmac.compare_digest(actual, args.sha256.lower()):
+            raise ValueError('SHA-256 mismatch; nothing staged')
+        snapshot.seek(0)
+        with zipfile.ZipFile(snapshot) as archive:
+            entries = validate(archive)
+            dest.mkdir(mode=0o700)  # Exclusive; never overlay any existing directory.
+            try:
+                for entry in entries:
+                    path = dest / entry.filename
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    with archive.open(entry) as src, path.open('xb') as dst:
+                        shutil.copyfileobj(src, dst, CHUNK)
+            except BaseException:
+                shutil.rmtree(dest)
+                raise
+    print(f'Staged: {dest}')
+    print('Not activated. Configure site state, review DB compatibility, and switch manually.')
+
+
+def main():
+    staging = sys.argv[1:2] == ['stage']
+    parser = argparse.ArgumentParser(
+        prog='stage-local-release' if staging else 'build-local-release',
+        description=('Verify and stage offline; never activate or touch the database.' if staging
+                     else 'Package a trusted clean source tree with local vendor/; print SHA-256.'),
+    )
+    if staging:
+        parser.add_argument('--archive', type=Path, required=True)
+        parser.add_argument('--sha256', required=True, help='expected digest from a trusted source')
+        parser.add_argument('--destination', type=Path, required=True, help='new directory outside the live webroot')
+        parser.add_argument('--live-webroot', type=Path, required=True)
+    else:
+        parser.add_argument('--source', type=Path, default=CHECKOUT)
+        parser.add_argument('--output', type=Path, required=True, help='new ZIP file outside the source and checkout')
+    args = parser.parse_args(sys.argv[2:] if staging else None)
+    try:
+        (stage if staging else build)(args)
+    except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, zipfile.LargeZipFile) as error:
+        parser.exit(1, f'{parser.prog}: {error}\n')
+
+
+if __name__ == '__main__':
+    main()

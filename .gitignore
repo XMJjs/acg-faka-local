@@ -1,0 +1,33 @@
+# 本地化构建产物、运行时数据与依赖清单缓存
+/vendor/
+/runtime/*
+!/runtime/.gitkeep
+
+# 站点本地配置与凭据（安装后生成，绝不入库）
+/config/database.php
+/config/store.php
+/config/mcp.php
+/config/terms
+/kernel/Install/Lock
+/kernel/Install/OS/
+/kernel/Install/Update/
+/assets/cache/*
+
+# 后装扩展与上传
+/app/Plugin/*
+/app/Pay/*
+!app/Pay/*.php
+/app/View/User/Theme/*
+!app/View/User/Theme/Cartoon
+/assets/upload/
+/assets/uploads/
+
+# 临时与系统文件
+*.log
+*.tmp
+*.bak
+*.swp
+.DS_Store
+/__pycache__/
+/scripts/__pycache__/
+/tests/__pycache__/
