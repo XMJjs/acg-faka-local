@@ -56,6 +56,8 @@
 ### 方式一：Docker（推荐）
 
 ```bash
+git clone https://github.com/XMJjs/acg-faka-local.git
+cd acg-faka-local
 docker compose up -d --build
 ```
 
