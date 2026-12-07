@@ -1,5 +1,6 @@
-# 本地化构建产物、运行时数据与依赖清单缓存
-/vendor/
+# 本地化构建产物、运行时数据
+# 注意：vendor/ 已随仓库提交，保证克隆后无需 composer install 即可部署；
+# 升级依赖时请连同 vendor 一起更新（PHP 版本与平台必须与部署环境一致）。
 /runtime/*
 !/runtime/.gitkeep
 
